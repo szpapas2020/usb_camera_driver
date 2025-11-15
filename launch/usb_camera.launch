@@ -1,0 +1,66 @@
+<launch>
+  <!-- 配置文件路径 -->
+  <arg name="config_file" default="$(find usb_camera_driver)/config/camera_params.yaml" />
+  
+  <!-- 加载 YAML 配置文件 -->
+  <rosparam file="$(arg config_file)" command="load" />
+  
+  <!-- 设备路径参数（可通过 launch 参数覆盖配置文件） -->
+  <arg name="device" default="" />
+  
+  <!-- 设备索引参数（可通过 launch 参数覆盖配置文件） -->
+  <arg name="device_index" default="" />
+  
+  <!-- 设备序列号或 bus_info（可通过 launch 参数覆盖配置文件） -->
+  <arg name="device_serial" default="" />
+  
+  <!-- 是否自动检测设备（可通过 launch 参数覆盖配置文件） -->
+  <arg name="auto_detect_device" default="" />
+  
+  <!-- 图像分辨率参数（可通过 launch 参数覆盖配置文件） -->
+  <arg name="width" default="" />
+  <arg name="height" default="" />
+  
+  <!-- 帧率参数（可通过 launch 参数覆盖配置文件） -->
+  <arg name="fps" default="" />
+  
+  <!-- 图像话题名称（可通过 launch 参数覆盖配置文件） -->
+  <arg name="image_topic" default="" />
+  
+  <!-- 坐标系名称（可通过 launch 参数覆盖配置文件） -->
+  <arg name="frame_id" default="" />
+  
+  <!-- 是否发布相机信息（可通过 launch 参数覆盖配置文件） -->
+  <arg name="publish_camera_info" default="" />
+  
+  <!-- 触发模式（可通过 launch 参数覆盖配置文件） -->
+  <arg name="trigger_mode" default="" />
+  
+  <node 
+    pkg="usb_camera_driver"
+    type="usb_camera_node"
+    name="usb_camera_node"
+    respawn="true"
+    output="screen"
+  >
+    <!-- 映射 YAML 文件中的 TopicName 到 image_topic（如果 launch 参数未指定） -->
+    <param name="image_topic" value="$(optenv TopicName)" if="$(eval arg('image_topic') == '')" />
+    
+    <!-- 映射 YAML 文件中的 TriggerMode 到 trigger_mode（如果 launch 参数未指定） -->
+    <param name="trigger_mode" value="$(optenv TriggerMode)" if="$(eval arg('trigger_mode') == '')" />
+    
+    <!-- 如果 launch 参数指定了值，则覆盖配置文件中的值 -->
+    <param name="device" value="$(arg device)" if="$(eval arg('device') != '')" />
+    <param name="device_index" value="$(arg device_index)" if="$(eval arg('device_index') != '')" />
+    <param name="device_serial" value="$(arg device_serial)" if="$(eval arg('device_serial') != '')" />
+    <param name="auto_detect_device" value="$(arg auto_detect_device)" if="$(eval arg('auto_detect_device') != '')" />
+    <param name="width" value="$(arg width)" if="$(eval arg('width') != '')" />
+    <param name="height" value="$(arg height)" if="$(eval arg('height') != '')" />
+    <param name="fps" value="$(arg fps)" if="$(eval arg('fps') != '')" />
+    <param name="image_topic" value="$(arg image_topic)" if="$(eval arg('image_topic') != '')" />
+    <param name="frame_id" value="$(arg frame_id)" if="$(eval arg('frame_id') != '')" />
+    <param name="publish_camera_info" value="$(arg publish_camera_info)" if="$(eval arg('publish_camera_info') != '')" />
+    <param name="trigger_mode" value="$(arg trigger_mode)" if="$(eval arg('trigger_mode') != '')" />
+  </node>
+</launch>
+

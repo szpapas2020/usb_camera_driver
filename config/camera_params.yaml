@@ -1,0 +1,63 @@
+%YAML:1.0
+
+#--------------------------------------------------------------------------------------------
+# USB Camera Parameters. Adjust them!
+#--------------------------------------------------------------------------------------------
+
+# 设备选择参数（优先级从高到低）
+device_serial: "DECXIN"  # 设备序列号/名称/bus_info，例如: "DECXIN" 或 "usb-0000:00:14.0-1"
+device_index: -1   # 设备索引，-1 表示不使用索引，例如: 2 对应 /dev/video2
+device: "/dev/video2"  # 设备路径（如果 device_serial 和 device_index 都未指定则使用此路径）
+
+# 图像话题名称
+TopicName: "left_camera/image"
+
+# 图像分辨率（如果不支持，会自动选择最接近的支持分辨率）
+width: 1280
+height: 720
+
+# 帧率
+fps: 30
+
+# 图像缩放（1.0 表示不缩放，0.5 表示缩放到一半大小）
+image_scale: 1.0  # 1.0, 0.5 - Set to 0.5 to match calibration size (640x360 from 1280x720)
+
+# 坐标系名称
+frame_id: "left_camera_frame"
+
+# 是否发布相机信息
+publish_camera_info: true
+
+#--------------------------------------------------------------------------------------------
+# Camera Control Parameters (V4L2 supported)
+#--------------------------------------------------------------------------------------------
+
+# 曝光控制
+ExposureAutoMode: 0  # 0: Off (Manual), 1: Once, 2: Continuous (Auto)
+ExposureTime: 100  # Exposure time value (device dependent, typically 1-10000)
+
+# Auto Exposure Mode (when ExposureAutoMode: 2)
+# AutoExposureTimeLower: 1
+# AutoExposureTimeUpper: 10000
+
+# 增益控制
+GainAuto: 0  # 0: Off (Manual), 1: Once, 2: Continuous (Auto)
+Gain: 0  # Gain value (device dependent, typically 0-100)
+
+# 亮度、对比度、饱和度
+Brightness: -1  # -1: Auto/Default, 0-100: Manual brightness
+Contrast: -1    # -1: Auto/Default, 0-100: Manual contrast
+Saturation: -1  # -1: Auto/Default, 0-100: Manual saturation
+
+# 白平衡
+WhiteBalanceAuto: 1  # 0: Off (Manual), 1: On (Auto)
+WhiteBalance: 4000   # White balance temperature (when WhiteBalanceAuto: 0, typically 2800-6500)
+
+# 伽马
+Gamma: 100  # Gamma value (typically 1-500, 100 = 1.0)
+
+# 触发模式控制（通过 backlight_compensation 硬件控制项）
+TriggerMode: 0  # 0: 连续输出模式, 1: 软件触发模式（通过色调/hue指定fps）, 2: 外部触发模式
+
+# 像素格式（V4L2 会自动选择，此参数仅供参考）
+# 0: MJPEG (优先), 1: YUYV

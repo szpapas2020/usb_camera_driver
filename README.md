@@ -1,0 +1,189 @@
+# USB Camera Driver
+
+基于 V4L2 API 的 USB 摄像头 ROS 驱动，参考 `mvs_ros_driver` 的结构设计。
+
+## 功能特性
+
+- 使用 V4L2 API 直接访问 USB 摄像头设备
+- **通过设备序列号/bus_info 识别设备**：即使设备路径变化，也能通过唯一标识符找到正确设备
+- **自动检测可用设备**：当指定设备不存在时，自动查找并切换到可用设备
+- 支持通过参数设置设备路径（默认 `/dev/video2`）
+- 支持通过设备索引选择设备（如 `device_index:=2` 对应 `/dev/video2`）
+- 支持 MJPEG 和 YUYV 格式
+- 发布图像到 ROS topic
+- 可选发布相机信息（CameraInfo）
+
+## 编译
+
+```bash
+cd ~/ros_ws
+catkin_make
+source devel/setup.bash
+```
+
+## 使用方法
+
+### 基本使用（使用默认设备 /dev/video2）
+
+```bash
+roslaunch usb_camera_driver usb_camera.launch
+```
+
+### 指定设备路径
+
+```bash
+roslaunch usb_camera_driver usb_camera.launch device:=/dev/video0
+```
+
+### 使用设备序列号/bus_info/设备名称（最推荐，最稳定）
+
+首先查看设备信息：
+```bash
+v4l2-ctl --list-devices
+```
+
+输出示例：
+```
+DECXIN Camera: DECXIN Camera (usb-0000:00:14.0-1):
+	/dev/video3
+	/dev/video4
+```
+
+然后使用设备名称、bus_info 或序列号来选择设备：
+```bash
+# 方法1: 使用设备名称（最简单，推荐）
+roslaunch usb_camera_driver usb_camera.launch device_serial:="DECXIN"
+
+# 方法2: 使用 bus_info 的一部分来匹配设备
+roslaunch usb_camera_driver usb_camera.launch device_serial:="usb-0000:00:14.0-1"
+
+# 方法3: 使用部分匹配（只要 bus_info 包含该字符串即可）
+roslaunch usb_camera_driver usb_camera.launch device_serial:="1.4"
+```
+
+**匹配规则**：`device_serial` 参数会在以下字段中查找匹配：
+- 设备名称（card）：如 "DECXIN Camera"
+- 总线信息（bus_info）：如 "usb-0000:00:14.0-1"
+- 序列号（serial）
+
+**优点**：即使设备路径从 `/dev/video3` 变成 `/dev/video4`，只要设备名称或 bus_info 包含指定字符串，就能找到正确的设备。
+
+### 使用设备索引
+
+```bash
+# 使用设备索引 2（对应 /dev/video2）
+roslaunch usb_camera_driver usb_camera.launch device_index:=2
+
+# 使用设备索引 3（对应 /dev/video3）
+roslaunch usb_camera_driver usb_camera.launch device_index:=3
+```
+
+### 自动检测设备（默认启用）
+
+当指定设备不存在时，驱动会自动查找可用设备：
+- 优先选择 `/dev/video2`
+- 如果不存在，使用第一个可用的设备
+
+```bash
+# 自动检测模式（默认）
+roslaunch usb_camera_driver usb_camera.launch auto_detect_device:=true
+
+# 禁用自动检测（如果设备不存在则失败）
+roslaunch usb_camera_driver usb_camera.launch auto_detect_device:=false
+```
+
+### 自定义参数
+
+```bash
+roslaunch usb_camera_driver usb_camera.launch \
+    device_index:=2 \
+    width:=1280 \
+    height:=720 \
+    fps:=30 \
+    image_topic:=/camera/image_raw \
+    frame_id:=camera_frame
+```
+
+## 参数说明
+
+- `device_serial`: 设备序列号、bus_info 或设备名称（优先级最高，默认: `""`）
+  - 通过 `v4l2-ctl --list-devices` 查看设备信息
+  - 支持部分匹配，会在设备名称（card）、bus_info 和序列号中查找
+  - 即使设备路径变化，也能通过设备名称或 bus_info 找到正确设备
+  - 例如：`device_serial:="DECXIN"`（匹配设备名称）或 `device_serial:="usb-0000:00:14.0-1"`（匹配 bus_info）
+- `device_index`: 设备索引（默认: `-1`，表示不使用索引）
+  - 例如：`device_index:=2` 对应 `/dev/video2`
+- `device`: 摄像头设备路径（默认: `/dev/video2`）
+- `auto_detect_device`: 是否自动检测设备（默认: `true`）
+  - 当指定设备不存在时，自动查找并切换到可用设备
+- `width`: 图像宽度（默认: 640）
+- `height`: 图像高度（默认: 480）
+- `fps`: 帧率（默认: 30）
+- `image_topic`: 图像话题名称（默认: `image_raw`）
+- `frame_id`: 坐标系名称（默认: `camera_frame`）
+- `publish_camera_info`: 是否发布相机信息（默认: `true`）
+
+## 发布的话题
+
+- `image_raw` (sensor_msgs/Image): 图像数据
+- `image_raw/camera_info` (sensor_msgs/CameraInfo): 相机标定信息（如果启用）
+
+## 查看图像
+
+```bash
+# 使用 image_view
+rosrun image_view image_view image:=/image_raw
+
+# 或使用 rviz
+rviz
+# 添加 Image display，设置 Image Topic 为 /image_raw
+```
+
+## 注意事项
+
+1. 确保有权限访问 `/dev/video*` 设备（可能需要将用户添加到 `video` 组）
+2. 设备路径可以通过 `v4l2-ctl --list-devices` 查看
+3. **设备路径变化处理**：
+   - 如果 `/dev/video2` 突然变成 `/dev/video3`，启用 `auto_detect_device`（默认启用）后会自动找到新设备
+   - 或者使用 `device_index` 参数指定设备索引，驱动会自动查找对应的设备
+4. 支持的像素格式：MJPEG、YUYV
+5. 相机标定参数需要根据实际相机进行修改（在代码中 `initCameraInfo()` 函数）
+
+## 设备路径变化问题
+
+如果遇到设备路径从 `/dev/video2` 变成 `/dev/video3` 的情况：
+
+**解决方案 1：使用设备名称/bus_info（最推荐，最稳定）**
+```bash
+# 1. 首先查看设备信息
+v4l2-ctl --list-devices
+
+# 2. 使用设备名称来选择设备（最简单，推荐）
+roslaunch usb_camera_driver usb_camera.launch device_serial:="DECXIN"
+
+# 或使用 bus_info 来选择设备（即使路径变化也能找到）
+roslaunch usb_camera_driver usb_camera.launch device_serial:="usb-0000:00:14.0-1"
+```
+
+**解决方案 2：使用自动检测（默认启用）**
+```bash
+# 默认已启用自动检测，驱动会自动找到可用设备
+roslaunch usb_camera_driver usb_camera.launch
+```
+
+**解决方案 3：使用设备索引**
+```bash
+# 如果知道设备索引，直接指定
+roslaunch usb_camera_driver usb_camera.launch device_index:=3
+```
+
+**查看当前可用设备**
+```bash
+# 方法1: 使用 v4l2-ctl
+v4l2-ctl --list-devices
+
+# 方法2: 驱动启动时会列出所有可用设备及其 bus_info
+roslaunch usb_camera_driver usb_camera.launch
+# 查看日志输出中的 "Found video device" 信息，包含 bus_info
+```
+
