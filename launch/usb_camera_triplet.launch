@@ -1,0 +1,55 @@
+<launch>
+  <!-- 通用配置文件（可根据需要调整） -->
+  <arg name="config_file" default="$(find usb_camera_driver)/config/camera_params.yaml" />
+
+  <!-- camera0: /dev/video0 -->
+  <group ns="camera0">
+    <node
+      pkg="usb_camera_driver"
+      type="usb_camera_node"
+      name="usb_camera_node0"
+      respawn="true"
+      output="screen">
+      <rosparam file="$(arg config_file)" command="load" />
+      <param name="device" value="/dev/video0" />
+      <param name="image_topic" value="camera0/image_raw" />
+      <param name="frame_id" value="camera0_frame" />
+      <!-- trigger_mode 默认值为 2（外部触发），如需修改可取消注释下面一行 -->
+      <!-- <param name="trigger_mode" value="0" /> -->
+    </node>
+  </group>
+
+  <!-- camera2: /dev/video2 -->
+  <group ns="camera2">
+    <node
+      pkg="usb_camera_driver"
+      type="usb_camera_node"
+      name="usb_camera_node2"
+      respawn="true"
+      output="screen">
+      <rosparam file="$(arg config_file)" command="load" />
+      <param name="device" value="/dev/video2" />
+      <param name="image_topic" value="camera2/image_raw" />
+      <param name="frame_id" value="camera2_frame" />
+      <!-- trigger_mode 默认值为 2（外部触发），如需修改可取消注释下面一行 -->
+      <!-- <param name="trigger_mode" value="0" /> -->
+    </node>
+  </group>
+
+  <!-- camera4: /dev/video4 -->
+  <group ns="camera4">
+    <node
+      pkg="usb_camera_driver"
+      type="usb_camera_node"
+      name="usb_camera_node4"
+      respawn="true"
+      output="screen">
+      <rosparam file="$(arg config_file)" command="load" />
+      <param name="device" value="/dev/video4" />
+      <param name="image_topic" value="camera4/image_raw" />
+      <param name="frame_id" value="camera4_frame" />
+      <!-- trigger_mode 默认值为 2（外部触发），如需修改可取消注释下面一行 -->
+      <!-- <param name="trigger_mode" value="0" /> -->
+    </node>
+  </group>
+</launch>

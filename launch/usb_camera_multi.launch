@@ -1,0 +1,22 @@
+<launch>
+  <!-- 多相机模式：使用 device_list 参数 -->
+  <node
+    pkg="usb_camera_driver"
+    type="usb_camera_node"
+    name="usb_camera_node"
+    respawn="true"
+    output="screen">
+    <!-- 设备列表：指定要使用的摄像头设备 -->
+    <rosparam param="device_list">['/dev/video0', '/dev/video2', '/dev/video4']</rosparam>
+    
+    <!-- 通用参数（所有相机共享） -->
+    <!-- trigger_mode 默认值为 2（外部触发），如需修改可取消注释下面一行 -->
+    <!-- <param name="trigger_mode" value="0" /> -->
+    <param name="width" value="1280" />
+    <param name="height" value="720" />
+    <param name="fps" value="10" />
+    
+    <!-- 如果需要为特定相机设置不同参数，可以使用命名空间 -->
+    <!-- 例如：<param name="camera0/trigger_mode" value="2" /> -->
+  </node>
+</launch>

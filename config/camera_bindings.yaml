@@ -1,0 +1,35 @@
+# 摄像头与topic绑定配置文件
+# 使用 device_serial 参数来唯一标识每个摄像头
+# device_serial 可以是设备名称（Card Name）或 Bus Info 的一部分
+# 
+# 使用方法：
+# 1. 运行 ./list_cameras.sh 查看所有摄像头设备信息
+# 2. 为每个摄像头选择一个唯一的标识符（设备名称或bus_info的一部分）
+# 3. 在下面的配置中填写对应的 device_serial
+# 4. 即使设备路径（/dev/videoX）改变，只要 device_serial 匹配，就能找到正确的摄像头
+
+# 摄像头1配置 -> /left_camera1/image_raw
+camera1:
+  device_serial: ""  # 例如: "DECXIN" 或 "usb-0000:00:14.0-1" 或 "1.4"
+  # 如果 device_serial 为空，将使用 device 或 device_index
+  device: "/dev/video0"  # 备用：设备路径
+  device_index: -1      # 备用：设备索引（-1表示不使用）
+  image_topic: "/left_camera1/image_raw"
+  frame_id: "left_camera1_frame"
+
+# 摄像头2配置 -> /left_camera2/image_raw
+camera2:
+  device_serial: ""  # 例如: "DECXIN" 或 "usb-0000:00:14.0-2" 或 "1.5"
+  device: "/dev/video2"
+  device_index: -1
+  image_topic: "/left_camera2/image_raw"
+  frame_id: "left_camera2_frame"
+
+# 摄像头3配置 -> /left_camera3/image_raw
+camera3:
+  device_serial: ""  # 例如: "DECXIN" 或 "usb-0000:00:14.0-3" 或 "1.6"
+  device: "/dev/video4"
+  device_index: -1
+  image_topic: "/left_camera3/image_raw"
+  frame_id: "left_camera3_frame"
+
