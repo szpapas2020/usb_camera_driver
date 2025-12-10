@@ -2,9 +2,6 @@
   <!-- 配置文件路径 -->
   <arg name="config_file" default="$(find usb_camera_driver)/config/camera_params.yaml" />
   
-  <!-- 加载 YAML 配置文件 -->
-  <rosparam file="$(arg config_file)" command="load" />
-  
   <!-- 设备路径参数（可通过 launch 参数覆盖配置文件） -->
   <arg name="device" default="" />
   
@@ -13,6 +10,10 @@
   
   <!-- 设备序列号或 bus_info（可通过 launch 参数覆盖配置文件） -->
   <arg name="device_serial" default="" />
+  
+  <!-- USB端口号（例如: "1" 或 "1.4"，会自动匹配 bus_info 中包含该端口号的设备） -->
+  <!-- 优先级：如果同时指定了 device_serial 和 usb_port，device_serial 优先 -->
+  <arg name="usb_port" default="" />
   
   <!-- 是否自动检测设备（可通过 launch 参数覆盖配置文件） -->
   <arg name="auto_detect_device" default="" />
@@ -43,6 +44,9 @@
     respawn="true"
     output="screen"
   >
+    <!-- 加载 YAML 配置文件到节点命名空间（已在 node 标签内，自动使用节点命名空间） -->
+    <rosparam file="$(arg config_file)" command="load" />
+    
     <!-- 映射 YAML 文件中的 TopicName 到 image_topic（如果 launch 参数未指定） -->
     <param name="image_topic" value="$(optenv TopicName)" if="$(eval arg('image_topic') == '')" />
     
@@ -52,7 +56,13 @@
     <!-- 如果 launch 参数指定了值，则覆盖配置文件中的值 -->
     <param name="device" value="$(arg device)" if="$(eval arg('device') != '')" />
     <param name="device_index" value="$(arg device_index)" if="$(eval arg('device_index') != '')" />
-    <param name="device_serial" value="$(arg device_serial)" if="$(eval arg('device_serial') != '')" />
+    
+    <!-- USB端口号绑定：优先级 device_serial > usb_port -->
+    <!-- 必须在配置文件加载之后设置，以覆盖配置文件中的默认值 -->
+    <param name="device_serial" value="$(arg device_serial)" unless="$(eval arg('device_serial') == '')" />
+    <!-- 如果 device_serial 为空且 usb_port 不为空，使用 usb_port -->
+    <param name="device_serial" value="$(arg usb_port)" if="$(eval arg('device_serial') == '' and arg('usb_port') != '')" />
+    
     <param name="auto_detect_device" value="$(arg auto_detect_device)" if="$(eval arg('auto_detect_device') != '')" />
     <param name="width" value="$(arg width)" if="$(eval arg('width') != '')" />
     <param name="height" value="$(arg height)" if="$(eval arg('height') != '')" />

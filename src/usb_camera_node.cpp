@@ -3,6 +3,7 @@
 #include <cv_bridge/cv_bridge.h>
 #include <sensor_msgs/CameraInfo.h>
 #include <sensor_msgs/Image.h>
+#include <sensor_msgs/SetCameraInfo.h>
 #include <opencv2/opencv.hpp>
 #include <linux/videodev2.h>
 #include <sys/ioctl.h>
@@ -17,6 +18,10 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <sstream>
+#include <iomanip>
+#include <thread>
+#include <memory>
 
 class USBCameraDriver {
 private:
@@ -25,6 +30,7 @@ private:
     image_transport::ImageTransport it_;
     image_transport::Publisher image_pub_;
     ros::Publisher camera_info_pub_;
+    ros::ServiceServer set_camera_info_srv_;
     
     std::string device_path_;
     int device_index_;  // 设备索引（如 0, 1, 2 对应 video0, video1, video2）
@@ -60,6 +66,7 @@ private:
     uint32_t pixel_format_;
     int trigger_mode_;  // 0: 连续输出, 1: 软件触发, 2: 外部触发
     ros::Time last_trigger_time_;  // 上次触发时间（用于软件触发模式）
+    bool use_spin_once_;  // 多实例时由外部 spinner 处理回调
     
     // V4L2 buffers
     struct Buffer {
@@ -73,15 +80,87 @@ private:
     sensor_msgs::CameraInfo camera_info_msg_;
 
 public:
-    USBCameraDriver() 
-        : private_nh_("~"), it_(nh_), camera_fd_(-1), exit_flag_(false), 
-          streaming_started_(false), n_buffers_(0), device_index_(-1) {
+    USBCameraDriver()
+        : USBCameraDriver(ros::NodeHandle(), ros::NodeHandle("~")) {}
+
+    USBCameraDriver(const ros::NodeHandle& nh, const ros::NodeHandle& private_nh) 
+        : nh_(nh),
+          private_nh_(private_nh),
+          it_(nh_),
+          camera_fd_(-1),
+          exit_flag_(false),
+          streaming_started_(false),
+          n_buffers_(0),
+          device_index_(-1),
+          use_spin_once_(true) {
         
         // 从参数服务器读取配置
         std::string device_param;
-        private_nh_.param<std::string>("device", device_param, "/dev/video2");
+        private_nh_.param<std::string>("device", device_param, "/dev/video0");
         private_nh_.param<int>("device_index", device_index_, -1);  // 设备索引
-        private_nh_.param<std::string>("device_serial", device_serial_, "");  // 设备序列号，优先级最高
+        
+        // 调试：检查参数是否存在
+        std::string param_name = private_nh_.resolveName("device_serial");
+        bool param_exists = private_nh_.hasParam("device_serial");
+        ROS_INFO("Parameter 'device_serial' exists: %d, full name: %s", param_exists, param_name.c_str());
+        
+        // 尝试多种方式读取参数（可能是字符串或数字类型）
+        XmlRpc::XmlRpcValue xml_value;
+        if (private_nh_.getParam("device_serial", xml_value)) {
+            // 参数存在，尝试转换为字符串
+            if (xml_value.getType() == XmlRpc::XmlRpcValue::TypeString) {
+                device_serial_ = static_cast<std::string>(xml_value);
+                ROS_INFO("Read device_serial as string: '%s'", device_serial_.c_str());
+            } else if (xml_value.getType() == XmlRpc::XmlRpcValue::TypeDouble) {
+                // 如果是数字类型，转换为字符串（去掉不必要的零）
+                double num_value = static_cast<double>(xml_value);
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(10) << num_value;
+                device_serial_ = oss.str();
+                // 去掉末尾的零和小数点
+                device_serial_.erase(device_serial_.find_last_not_of('0') + 1, std::string::npos);
+                device_serial_.erase(device_serial_.find_last_not_of('.') + 1, std::string::npos);
+                ROS_INFO("Read device_serial as number, converted to string: '%s'", device_serial_.c_str());
+            } else if (xml_value.getType() == XmlRpc::XmlRpcValue::TypeInt) {
+                // 如果是整数类型，转换为字符串
+                int int_value = static_cast<int>(xml_value);
+                device_serial_ = std::to_string(int_value);
+                ROS_INFO("Read device_serial as int, converted to string: '%s'", device_serial_.c_str());
+            } else {
+                ROS_WARN("device_serial parameter exists but has unexpected type: %d", xml_value.getType());
+                private_nh_.param<std::string>("device_serial", device_serial_, "");
+            }
+        } else {
+            // 如果 getParam 失败，使用 param 带默认值
+            private_nh_.param<std::string>("device_serial", device_serial_, "");
+            ROS_INFO("Read device_serial using param (with default): '%s' (length: %zu)", device_serial_.c_str(), device_serial_.length());
+        }
+        
+        // 调试：列出所有包含 device_serial 的参数
+        std::vector<std::string> param_names;
+        if (private_nh_.getParamNames(param_names)) {
+            ROS_INFO("Searching for device_serial in %zu parameters...", param_names.size());
+            for (const auto& param_key : param_names) {
+                if (param_key.find("device_serial") != std::string::npos) {
+                    std::string param_value;
+                    if (private_nh_.getParam(param_key, param_value)) {
+                        ROS_INFO("  Found: %s = '%s'", param_key.c_str(), param_value.c_str());
+                    } else {
+                        ROS_INFO("  Found but cannot read: %s", param_key.c_str());
+                    }
+                }
+            }
+        }
+        
+        // 尝试从全局命名空间读取
+        ros::NodeHandle global_nh;
+        std::string global_param_name = "/usb_camera_node/device_serial";
+        std::string global_value;
+        if (global_nh.getParam(global_param_name, global_value)) {
+            ROS_INFO("Read from global namespace: %s = '%s'", global_param_name.c_str(), global_value.c_str());
+            device_serial_ = global_value;  // 使用全局命名空间的值
+        }
+        
         private_nh_.param<bool>("auto_detect_device", auto_detect_device_, false);
         private_nh_.param<int>("width", width_, 640);
         private_nh_.param<int>("height", height_, 480);
@@ -94,7 +173,7 @@ public:
         private_nh_.param<bool>("publish_camera_info", publish_camera_info_, true);
         // 支持从 TriggerMode 或 trigger_mode 读取触发模式（兼容 YAML 配置文件）
         if (!private_nh_.getParam("TriggerMode", trigger_mode_)) {
-            private_nh_.param<int>("trigger_mode", trigger_mode_, 0);  // 0: 连续输出, 1: 软件触发, 2: 外部触发
+            private_nh_.param<int>("trigger_mode", trigger_mode_, 2);  // 0: 连续输出, 1: 软件触发, 2: 外部触发（默认）
         }
         
         // 如果指定了设备索引，使用索引；否则使用设备路径
@@ -116,6 +195,9 @@ public:
         
         ROS_INFO("USB Camera Driver initialized");
         ROS_INFO("Device: %s", device_path_.c_str());
+        ROS_INFO("Device serial: '%s' (empty: %d)", device_serial_.c_str(), device_serial_.empty());
+        ROS_INFO("Device index: %d", device_index_);
+        ROS_INFO("Auto detect device: %d", auto_detect_device_);
         ROS_INFO("Resolution: %dx%d", width_, height_);
         ROS_INFO("FPS: %d", fps_);
         const char* trigger_mode_str[] = {"Continuous", "Software trigger", "External trigger"};
@@ -245,6 +327,8 @@ public:
             for (const auto& dev : devices) {
                 // 匹配 card（设备名称）、bus_info 或 serial（可能包含序列号）
                 // 使用部分匹配，只要包含指定字符串即可
+                ROS_DEBUG("Checking device: %s - %s (bus: %s)", 
+                         dev.path.c_str(), dev.card.c_str(), dev.bus_info.c_str());
                 if (dev.card.find(device_serial_) != std::string::npos ||
                     dev.bus_info.find(device_serial_) != std::string::npos ||
                     dev.serial.find(device_serial_) != std::string::npos ||
@@ -257,8 +341,13 @@ public:
                     return true;
                 }
             }
-            ROS_WARN("Device with serial/bus_info/card containing '%s' not found, trying alternatives", 
-                    device_serial_.c_str());
+            ROS_ERROR("Device with serial/bus_info/card containing '%s' not found!", device_serial_.c_str());
+            ROS_ERROR("Available devices:");
+            for (const auto& dev : devices) {
+                ROS_ERROR("  %s - %s (bus: %s)", dev.path.c_str(), dev.card.c_str(), dev.bus_info.c_str());
+            }
+            // 如果明确指定了device_serial但没找到，返回false，不继续查找其他设备
+            return false;
         }
         
         // 优先级2: 如果指定了设备索引，尝试使用该索引
@@ -287,8 +376,8 @@ public:
             ROS_WARN("Specified device %s not found, trying alternatives", device_path_.c_str());
         }
         
-        // 优先级4: 自动选择：优先选择 video2，如果不存在则查找包含常见关键词的设备
-        std::string preferred = "/dev/video2";
+        // 优先级4: 自动选择：优先选择 video0，如果不存在则查找包含常见关键词的设备
+        std::string preferred = "/dev/video0";
         for (const auto& dev : devices) {
             if (dev.path == preferred) {
                 device_path_ = dev.path;
@@ -326,11 +415,26 @@ public:
     }
     
     bool openCamera() {
-        // 如果启用自动检测或设备不存在，尝试查找可用设备
-        if (auto_detect_device_ || access(device_path_.c_str(), F_OK) != 0) {
+        // 检查设备是否存在
+        int device_exists = access(device_path_.c_str(), F_OK);
+        ROS_INFO("openCamera() called - device_path: '%s', exists: %d, device_serial: '%s' (empty: %d), auto_detect: %d", 
+                device_path_.c_str(), device_exists == 0, device_serial_.c_str(), device_serial_.empty(), auto_detect_device_);
+        
+        // 如果指定了device_serial，或者启用自动检测，或者设备不存在，尝试查找可用设备
+        bool should_find_device = !device_serial_.empty() || auto_detect_device_ || device_exists != 0;
+        ROS_INFO("Should find device: %d (serial_empty: %d, auto_detect: %d, device_exists: %d)", 
+                should_find_device, device_serial_.empty(), auto_detect_device_, device_exists == 0);
+        
+        if (should_find_device) {
+            ROS_INFO("Calling findAvailableDevice() - device_serial: '%s', auto_detect: %d, device_path: '%s'", 
+                    device_serial_.c_str(), auto_detect_device_, device_path_.c_str());
             if (!findAvailableDevice()) {
+                ROS_ERROR("findAvailableDevice() failed, cannot continue");
                 return false;
             }
+            ROS_INFO("findAvailableDevice() succeeded, selected device: %s", device_path_.c_str());
+        } else {
+            ROS_INFO("Skipping device search, using configured device: %s", device_path_.c_str());
         }
         
         // 打开设备
@@ -384,9 +488,26 @@ public:
             ROS_WARN("Failed to set trigger mode (backlight_compensation): %s", strerror(errno));
         } else {
             ROS_INFO("Trigger mode set to %d via backlight_compensation", trigger_mode_);
+            // 验证触发模式是否设置成功
+            memset(&ctrl, 0, sizeof(ctrl));
+            ctrl.id = V4L2_CID_BACKLIGHT_COMPENSATION;
+            if (ioctl(camera_fd_, VIDIOC_G_CTRL, &ctrl) >= 0) {
+                if (ctrl.value != trigger_mode_) {
+                    ROS_WARN("Trigger mode verification failed: expected %d, got %d", trigger_mode_, ctrl.value);
+                } else {
+                    ROS_INFO("Trigger mode verified: %d", ctrl.value);
+                }
+            }
+        }
+        
+        // 外部触发模式下，等待一小段时间让硬件稳定
+        if (trigger_mode_ == 2) {
+            usleep(100000);  // 等待 100ms
+            ROS_INFO("External trigger mode: waiting for hardware to stabilize...");
         }
         
         // 如果软件触发模式（trigger_mode_ == 1），通过色调（hue）指定fps
+        // 外部触发模式（trigger_mode_ == 2）不需要设置 fps，完全由外部触发信号控制
         if (trigger_mode_ == 1) {
             memset(&ctrl, 0, sizeof(ctrl));
             ctrl.id = V4L2_CID_HUE;
@@ -404,13 +525,19 @@ public:
         }
         
         // 设置帧率
-        struct v4l2_streamparm streamparm;
-        memset(&streamparm, 0, sizeof(streamparm));
-        streamparm.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        streamparm.parm.capture.timeperframe.numerator = 1;
-        streamparm.parm.capture.timeperframe.denominator = fps_;
-        if (ioctl(camera_fd_, VIDIOC_S_PARM, &streamparm) < 0) {
-            ROS_WARN("Failed to set frame rate");
+        // 注意：外部触发模式下不设置帧率，完全由外部触发信号控制
+        // 连续输出模式和软件触发模式需要设置帧率
+        if (trigger_mode_ != 2) {
+            struct v4l2_streamparm streamparm;
+            memset(&streamparm, 0, sizeof(streamparm));
+            streamparm.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            streamparm.parm.capture.timeperframe.numerator = 1;
+            streamparm.parm.capture.timeperframe.denominator = fps_;
+            if (ioctl(camera_fd_, VIDIOC_S_PARM, &streamparm) < 0) {
+                ROS_WARN("Failed to set frame rate");
+            }
+        } else {
+            ROS_INFO("External trigger mode: fps controlled by external trigger signal, no fps setting needed");
         }
         
         // 初始化内存映射缓冲区
@@ -580,9 +707,17 @@ public:
         fmt.fmt.pix.width = width_;
         fmt.fmt.pix.height = height_;
         fmt.fmt.pix.pixelformat = selected_format;
-        fmt.fmt.pix.field = V4L2_FIELD_INTERLACED;
+        fmt.fmt.pix.field = V4L2_FIELD_ANY;  // 使用 ANY 而不是 INTERLACED，让驱动自动选择
+        
+        ROS_INFO("Attempting to set format: %c%c%c%c, resolution: %dx%d", 
+                (char)(selected_format & 0xFF),
+                (char)((selected_format >> 8) & 0xFF),
+                (char)((selected_format >> 16) & 0xFF),
+                (char)((selected_format >> 24) & 0xFF),
+                width_, height_);
         
         if (ioctl(camera_fd_, VIDIOC_S_FMT, &fmt) < 0) {
+            ROS_ERROR("Failed to set pixel format and resolution: %s (errno: %d)", strerror(errno), errno);
             // 如果 MJPEG 不支持，尝试 YUYV
             if (selected_format == V4L2_PIX_FMT_MJPEG && !yuyv_resolutions.empty()) {
                 selected_res = findClosestResolution(yuyv_resolutions, width_, height_);
@@ -591,14 +726,16 @@ public:
                 fmt.fmt.pix.height = selected_res.height;
                 width_ = selected_res.width;
                 height_ = selected_res.height;
+                fmt.fmt.pix.field = V4L2_FIELD_ANY;
                 
+                ROS_INFO("Retrying with YUYV format: %dx%d", width_, height_);
                 if (ioctl(camera_fd_, VIDIOC_S_FMT, &fmt) < 0) {
-                    ROS_ERROR("Failed to set pixel format and resolution");
+                    ROS_ERROR("Failed to set YUYV pixel format and resolution: %s (errno: %d)", strerror(errno), errno);
                     return false;
                 }
                 ROS_INFO("Using YUYV format at %dx%d", width_, height_);
             } else {
-                ROS_ERROR("Failed to set pixel format and resolution");
+                ROS_ERROR("Failed to set pixel format and resolution: %s (errno: %d)", strerror(errno), errno);
                 return false;
             }
         } else {
@@ -618,7 +755,7 @@ public:
     bool initBuffers() {
         struct v4l2_requestbuffers req;
         memset(&req, 0, sizeof(req));
-        req.count = 4;  // 请求4个缓冲区
+        req.count = 2;  // 请求2个缓冲区（减少缓冲区数量以避免资源耗尽）
         req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         req.memory = V4L2_MEMORY_MMAP;
         
@@ -686,14 +823,66 @@ public:
             buf.index = i;
             
             if (ioctl(camera_fd_, VIDIOC_QBUF, &buf) < 0) {
-                ROS_ERROR("Failed to queue buffer %d", i);
+                int err = errno;
+                ROS_ERROR("Failed to queue buffer %d: %s (errno=%d)", i, strerror(err), err);
+                
+                // 如果是 ENOSPC (No space left on device)，可能是设备资源问题
+                if (err == ENOSPC) {
+                    ROS_ERROR("Device resource exhausted. Possible causes:");
+                    ROS_ERROR("  1. Too many buffers allocated");
+                    ROS_ERROR("  2. Previous camera instance not properly closed");
+                    ROS_ERROR("  3. Device driver issue");
+                    ROS_ERROR("  Try: closing all camera nodes and restarting");
+                }
                 return false;
             }
         }
         
         enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         if (ioctl(camera_fd_, VIDIOC_STREAMON, &type) < 0) {
-            ROS_ERROR("Failed to start streaming");
+            int err = errno;
+            ROS_ERROR("Failed to start streaming: %s (errno=%d)", strerror(err), err);
+            
+            // 流启动失败，需要清理已排队的缓冲区
+            // 尝试停止流（如果已经部分启动）
+            ioctl(camera_fd_, VIDIOC_STREAMOFF, &type);
+            
+            // 清理已排队的缓冲区
+            for (unsigned int i = 0; i < n_buffers_; ++i) {
+                struct v4l2_buffer buf;
+                memset(&buf, 0, sizeof(buf));
+                buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+                buf.memory = V4L2_MEMORY_MMAP;
+                buf.index = i;
+                // 尝试出队缓冲区（忽略错误，因为可能已经出队或无效）
+                ioctl(camera_fd_, VIDIOC_DQBUF, &buf);
+            }
+            
+            // ENOSPC (No space left on device) 通常是设备资源问题
+            if (err == ENOSPC) {
+                ROS_ERROR("Device resource exhausted (ENOSPC). Possible causes:");
+                ROS_ERROR("  1. Too many camera instances running simultaneously");
+                ROS_ERROR("  2. Previous camera instance not properly closed (buffers not released)");
+                ROS_ERROR("  3. Device driver issue or hardware limitation");
+                ROS_ERROR("  Solutions:");
+                ROS_ERROR("  - Stop all camera nodes: pkill -f usb_camera_node");
+                ROS_ERROR("  - Wait a few seconds for resources to be released");
+                ROS_ERROR("  - Try reducing buffer count or restart the device");
+                streaming_started_ = false;
+                return false;
+            }
+            
+            // 外部触发模式下，某些摄像头可能需要先有触发信号才能启动流
+            // 尝试检查是否是这种情况
+            if (trigger_mode_ == 2) {
+                ROS_WARN("External trigger mode: VIDIOC_STREAMON failed. This may be normal if camera requires trigger signal first.");
+                ROS_WARN("Will attempt to continue - frames will be captured when external trigger signal arrives.");
+                // 对于外部触发模式，允许继续运行，等待触发信号
+                // 但标记流未启动，后续在 grabFrame 中会重试
+                streaming_started_ = false;
+                return false;
+            }
+            streaming_started_ = false;
             return false;
         }
         
@@ -723,6 +912,73 @@ public:
         }
     }
     
+    // 检查设备是否仍然可用
+    bool isDeviceAvailable() {
+        if (camera_fd_ < 0) {
+            return false;
+        }
+        
+        // 尝试查询设备能力来检查设备是否仍然可用
+        struct v4l2_capability cap;
+        memset(&cap, 0, sizeof(cap));
+        if (ioctl(camera_fd_, VIDIOC_QUERYCAP, &cap) < 0) {
+            return false;
+        }
+        
+        // 检查设备路径是否仍然存在
+        if (access(device_path_.c_str(), F_OK) != 0) {
+            return false;
+        }
+        
+        return true;
+    }
+    
+    // 尝试重新连接设备
+    bool reconnectDevice() {
+        ROS_WARN("Device lost, attempting to reconnect...");
+        
+        // 关闭当前设备
+        closeCamera();
+        
+        // 等待一小段时间让设备稳定
+        ros::Duration(0.5).sleep();
+        
+        // 如果配置了设备序列号，优先使用序列号查找
+        if (!device_serial_.empty()) {
+            ROS_INFO("Trying to reconnect using device serial: %s", device_serial_.c_str());
+            if (findAvailableDevice()) {
+                if (openCamera()) {
+                    ROS_INFO("Successfully reconnected to device: %s", device_path_.c_str());
+                    return true;
+                }
+            }
+        }
+        
+        // 如果序列号查找失败，尝试使用原始设备路径或索引
+        if (device_index_ >= 0) {
+            std::string expected_path = "/dev/video" + std::to_string(device_index_);
+            if (access(expected_path.c_str(), F_OK) == 0) {
+                device_path_ = expected_path;
+                if (openCamera()) {
+                    ROS_INFO("Successfully reconnected using device index: %s", device_path_.c_str());
+                    return true;
+                }
+            }
+        }
+        
+        // 最后尝试自动查找设备
+        ROS_INFO("Trying to auto-detect device...");
+        if (findAvailableDevice()) {
+            if (openCamera()) {
+                ROS_INFO("Successfully reconnected to auto-detected device: %s", device_path_.c_str());
+                return true;
+            }
+        }
+        
+        ROS_ERROR("Failed to reconnect device");
+        return false;
+    }
+    
     bool grabFrame() {
         if (camera_fd_ < 0) {
             return false;
@@ -737,9 +993,46 @@ public:
         
         // 确保流已启动
         if (!streaming_started_) {
+            static int retry_count = 0;
+            static ros::Time last_retry_time = ros::Time::now();
+            
             if (!startStreaming()) {
+                ros::Time now = ros::Time::now();
+                
+                // 如果是 ENOSPC 错误，等待更长时间后重试
+                if ((now - last_retry_time).toSec() > 3.0) {
+                    retry_count++;
+                    last_retry_time = now;
+                    
+                    if (retry_count <= 10) {
+                        ROS_WARN("Stream start failed, retrying (%d/10)...", retry_count);
+                        // 等待资源释放，延迟时间逐渐增加
+                        ros::Duration(1.0 + retry_count * 0.5).sleep();
+                    } else {
+                        ROS_ERROR("Failed to start streaming after 10 retries. Please check device resources.");
+                        ROS_ERROR("This camera may need more time or resources. Continuing to wait...");
+                        retry_count = 0;  // 重置计数器，避免无限增长
+                        // 等待更长时间再重试
+                        ros::Duration(5.0).sleep();
+                    }
+                }
+                
+                // 外部触发模式下，如果流启动失败，可能是正常的（需要等待触发信号）
+                // 允许继续尝试，但降低尝试频率
+                if (trigger_mode_ == 2 && retry_count > 10) {
+                    // 外部触发模式下，如果多次重试失败，可能是正常的
+                    ROS_DEBUG_THROTTLE(10.0, "External trigger mode: waiting for trigger signal or device ready...");
+                }
                 return false;
+            } else {
+                // 成功启动，重置重试计数
+                retry_count = 0;
             }
+        }
+        
+        // 如果流未启动，不要尝试出队缓冲区（避免大量错误日志）
+        if (!streaming_started_) {
+            return false;
         }
         
         // 从队列中取出一个缓冲区
@@ -749,7 +1042,43 @@ public:
         buf.memory = V4L2_MEMORY_MMAP;
         
         if (ioctl(camera_fd_, VIDIOC_DQBUF, &buf) < 0) {
-            ROS_ERROR("Failed to dequeue buffer: %s", strerror(errno));
+            int err = errno;
+            
+            // 外部触发模式下，EAGAIN 是正常的（等待触发信号）
+            if (trigger_mode_ == 2 && err == EAGAIN) {
+                // 这是正常的，表示还没有触发信号，返回 false 但不记录错误
+                return false;
+            }
+            
+            // EINVAL 错误通常表示流未启动或缓冲区状态无效
+            if (err == EINVAL) {
+                // 流可能已经停止，重置状态
+                streaming_started_ = false;
+                ROS_DEBUG_THROTTLE(2.0, "Stream may have stopped, will retry starting...");
+                return false;
+            }
+            
+            ROS_ERROR("Failed to dequeue buffer: %s (errno=%d)", strerror(err), err);
+            
+            // 如果是设备错误（设备不存在或无效），尝试重新连接
+            if (err == ENODEV || err == EINVAL) {
+                ROS_WARN("Device error detected (errno=%d: %s), checking device availability...", err, strerror(err));
+                if (!isDeviceAvailable()) {
+                    ROS_WARN("Device is no longer available, attempting to reconnect...");
+                    if (!reconnectDevice()) {
+                        ROS_ERROR("Failed to reconnect device, will retry later");
+                        return false;
+                    }
+                    // 重新连接后，需要重新启动流
+                    if (!startStreaming()) {
+                        ROS_ERROR("Failed to restart streaming after reconnection");
+                        return false;
+                    }
+                    // 重新尝试获取帧
+                    return grabFrame();
+                }
+            }
+            
             return false;
         }
         
@@ -792,6 +1121,23 @@ public:
         return true;
     }
     
+    bool setCameraInfoCallback(sensor_msgs::SetCameraInfo::Request& req, 
+                               sensor_msgs::SetCameraInfo::Response& res) {
+        // 更新相机信息
+        camera_info_msg_ = req.camera_info;
+        camera_info_msg_.header.frame_id = frame_id_;  // 保持frame_id不变
+        
+        // 设置成功响应
+        res.success = true;
+        res.status_message = "Camera info updated successfully";
+        
+        ROS_INFO("Camera info updated via set_camera_info service");
+        ROS_INFO("  Resolution: %dx%d", camera_info_msg_.width, camera_info_msg_.height);
+        ROS_INFO("  Distortion model: %s", camera_info_msg_.distortion_model.c_str());
+        
+        return true;
+    }
+    
     void publishFrame() {
         if (frame_.empty()) {
             return;
@@ -827,6 +1173,23 @@ public:
             ROS_INFO("Camera info publishing enabled on topic: %s", camera_info_topic.c_str());
         }
         
+        // 创建 set_camera_info 服务
+        // 从 image_topic 提取命名空间（例如：left_camera/image -> left_camera）
+        std::string camera_namespace = image_topic_;
+        size_t last_slash = camera_namespace.find_last_of('/');
+        if (last_slash != std::string::npos) {
+            camera_namespace = camera_namespace.substr(0, last_slash);
+        } else {
+            // 如果没有斜杠，使用默认命名空间
+            camera_namespace = "";
+        }
+        
+        // 创建命名空间节点句柄并发布服务
+        ros::NodeHandle camera_nh(camera_namespace);
+        set_camera_info_srv_ = camera_nh.advertiseService("set_camera_info", &USBCameraDriver::setCameraInfoCallback, this);
+        std::string service_name = camera_namespace.empty() ? "/set_camera_info" : "/" + camera_namespace + "/set_camera_info";
+        ROS_INFO("set_camera_info service advertised at: %s", service_name.c_str());
+        
         // 根据触发模式设置循环频率
         int loop_rate_hz = fps_;
         if (trigger_mode_ == 1) {
@@ -848,17 +1211,54 @@ public:
         
         ros::Rate rate(loop_rate_hz);
         
+        int consecutive_failures = 0;
+        const int MAX_CONSECUTIVE_FAILURES = 10;  // 连续失败次数阈值
+        
         while (ros::ok() && !exit_flag_) {
             if (grabFrame()) {
                 publishFrame();
+                consecutive_failures = 0;  // 重置失败计数
             } else {
-                // 在软件触发模式下，grabFrame 返回 false 是正常的（等待触发时间）
-                if (trigger_mode_ != 1) {
-                    ROS_WARN_THROTTLE(1.0, "Failed to grab frame");
+                consecutive_failures++;
+                
+                // 在软件触发模式或外部触发模式下，grabFrame 返回 false 可能是正常的
+                // 软件触发：等待触发时间
+                // 外部触发：等待外部触发信号
+                if (trigger_mode_ == 0) {
+                    // 连续输出模式下，失败应该记录警告
+                    ROS_WARN_THROTTLE(1.0, "Failed to grab frame (consecutive failures: %d)", consecutive_failures);
+                    
+                    // 如果连续失败次数过多，尝试重新连接设备
+                    if (consecutive_failures >= MAX_CONSECUTIVE_FAILURES) {
+                        ROS_WARN("Too many consecutive failures (%d), attempting to reconnect device...", consecutive_failures);
+                        if (reconnectDevice()) {
+                            if (startStreaming()) {
+                                ROS_INFO("Device reconnected and streaming restarted");
+                                consecutive_failures = 0;
+                            } else {
+                                ROS_ERROR("Failed to restart streaming after reconnection");
+                            }
+                        } else {
+                            ROS_ERROR("Failed to reconnect device, will continue retrying...");
+                        }
+                        // 重置失败计数，避免立即再次尝试
+                        consecutive_failures = 0;
+                        // 等待一段时间再继续
+                        ros::Duration(1.0).sleep();
+                    }
+                } else if (trigger_mode_ == 2) {
+                    // 外部触发模式下，失败是正常的（等待触发信号）
+                    // 只在连续失败很多次时才记录（可能是真的问题）
+                    if (consecutive_failures >= MAX_CONSECUTIVE_FAILURES * 10) {
+                        ROS_WARN_THROTTLE(5.0, "External trigger mode: waiting for trigger signal (consecutive failures: %d)", consecutive_failures);
+                    }
                 }
+                // trigger_mode_ == 1 (软件触发) 的情况已经在注释中说明，不需要额外处理
             }
             
-            ros::spinOnce();
+            if (use_spin_once_) {
+                ros::spinOnce();
+            }
             rate.sleep();
         }
         
@@ -868,30 +1268,112 @@ public:
     void setExitFlag() {
         exit_flag_ = true;
     }
+
+    void setUseSpinOnce(bool enable_spin_once) {
+        use_spin_once_ = enable_spin_once;
+    }
 };
 
-USBCameraDriver* g_camera_driver = nullptr;
+std::vector<USBCameraDriver*> g_camera_drivers;
 
 void signalHandler(int sig) {
-    if (g_camera_driver) {
-        g_camera_driver->setExitFlag();
+    for (auto* driver : g_camera_drivers) {
+        if (driver) {
+            driver->setExitFlag();
+        }
     }
+    ros::shutdown();
 }
 
 int main(int argc, char** argv) {
     ros::init(argc, argv, "usb_camera_node");
-    
-    USBCameraDriver driver;
-    g_camera_driver = &driver;
-    
+
+    ros::NodeHandle nh;
+    ros::NodeHandle pnh("~");
+
+    // 检查是否提供了 device_list（多相机模式）
+    XmlRpc::XmlRpcValue device_list;
+    if (pnh.getParam("device_list", device_list) &&
+        device_list.getType() == XmlRpc::XmlRpcValue::TypeArray &&
+        device_list.size() > 0) {
+        std::vector<std::string> devices;
+        devices.reserve(device_list.size());
+        for (int i = 0; i < device_list.size(); ++i) {
+            if (device_list[i].getType() == XmlRpc::XmlRpcValue::TypeString) {
+                devices.push_back(static_cast<std::string>(device_list[i]));
+            } else {
+                ROS_WARN("device_list[%d] is not string, skip", i);
+            }
+        }
+
+        if (devices.empty()) {
+            ROS_ERROR("device_list provided but empty after filtering invalid entries");
+            return -1;
+        }
+
+        ROS_INFO("Launching multi-camera mode with %zu devices", devices.size());
+        ros::AsyncSpinner spinner(std::max<size_t>(2, devices.size()));
+        spinner.start();
+
+        std::vector<std::unique_ptr<USBCameraDriver>> drivers;
+        std::vector<std::thread> threads;
+        drivers.reserve(devices.size());
+        threads.reserve(devices.size());
+        g_camera_drivers.clear();
+        g_camera_drivers.reserve(devices.size());
+
+        // 设置信号处理
+        signal(SIGINT, signalHandler);
+
+        for (size_t i = 0; i < devices.size(); ++i) {
+            std::string ns = "camera" + std::to_string(i);
+            ros::NodeHandle private_ns("~" + ns);
+
+            // 为每个实例写入默认参数，便于现有读取逻辑使用
+            private_ns.setParam("device", devices[i]);
+            private_ns.setParam("image_topic", ns + "/image_raw");
+            private_ns.setParam("frame_id", ns + "_frame");
+
+            // 允许使用同一个配置文件中的通用参数（fps/width/height 等）
+            // 如果需要针对单个相机覆盖，可以在对应命名空间下设置
+
+            auto driver = std::make_unique<USBCameraDriver>(nh, private_ns);
+            driver->setUseSpinOnce(false);  // 使用 AsyncSpinner 处理回调
+            g_camera_drivers.push_back(driver.get());
+
+            threads.emplace_back([driver_ptr = driver.get()]() {
+                if (!driver_ptr->run()) {
+                    ROS_ERROR("Driver instance failed");
+                }
+            });
+
+            drivers.push_back(std::move(driver));
+        }
+
+        for (auto& th : threads) {
+            if (th.joinable()) {
+                th.join();
+            }
+        }
+
+        spinner.stop();
+        ROS_INFO("All camera drivers shutdown");
+        return 0;
+    }
+
+    // 单相机模式（保持兼容）
+    USBCameraDriver driver(nh, pnh);
+    g_camera_drivers.clear();
+    g_camera_drivers.push_back(&driver);
+
     // 设置信号处理
     signal(SIGINT, signalHandler);
-    
+
     if (!driver.run()) {
         ROS_ERROR("Failed to run camera driver");
         return -1;
     }
-    
+
     ROS_INFO("Camera driver shutdown");
     return 0;
 }
